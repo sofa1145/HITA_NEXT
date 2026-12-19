@@ -1,4 +1,6 @@
 import { HitaDesign } from '../common/theme/HitaDesign';
+import { DEBUG } from 'BuildProfile';
+import { CampusPortal } from '../feature/portal/CampusPortal';
 import { CalendarSyncStore } from '../feature/timetable/data/CalendarSyncStore';
 import { ScheduleSyncService } from '../feature/timetable/data/ScheduleSyncService';
 import { CourseDetailContent } from '../feature/timetable/views/CourseDetailContent';
@@ -2129,7 +2131,7 @@ struct Home {
     const review: boolean = task.kind === LearningTaskKind.REVIEW;
     const linkedName: string = review ? task.examName : task.courseName;
     const date: string = task.dueAt > 0 ? EasTimeTools.printDate(task.dueAt) + ' · ' : '';
-    return date + (review ? '复习' : '作业') + (linkedName ? ' · ' + linkedName : '');
+    return date + LearningTaskRules.kindLabel(task.kind) + (linkedName ? ' · ' + linkedName : '');
   }
 
   private todayDeckIndexAt(slot: number): number {
@@ -4132,7 +4134,7 @@ struct Home {
           this.moreSectionTitle('课表工具');
           Column() {
             this.desktopWidgetSettings();
-            HitaListRow({ symbol: $r('sys.symbol.checkmark_square'), title: '学习待办', subtitle: '课程作业与考试复习',
+            HitaListRow({ symbol: $r('sys.symbol.checkmark_square'), title: '学习待办', subtitle: '课程作业、考试复习与其他待办',
               divider: true, onTap: () => {
                 this.openAcademicPanel(5);
               } });
@@ -4175,6 +4177,31 @@ struct Home {
           .padding({ top: HitaDesign.space2xs, bottom: HitaDesign.space2xs })
           .backgroundColor(COLOR_CARD)
           .borderRadius(HitaDesign.cardRadius);
+
+          if (DEBUG) {
+            this.moreSectionTitle('校园生活');
+            Column() {
+              HitaListRow({ symbol: $r('sys.symbol.creditcard'), title: '校园卡',
+                subtitle: '深圳校区 · 查询余额与卡片状态', onTap: () => {
+                  this.getUIContext().getRouter().pushUrl({ url: 'pages/CampusCardPage' });
+                } });
+              HitaListRow({ symbol: $r('sys.symbol.book'), title: '图书馆',
+                subtitle: CampusPortal.library(this.sessionInfo).title,
+                divider: true, onTap: () => {
+                  const library = CampusPortal.library(this.sessionInfo);
+                  if (library === CampusPortal.weihaiLibrary || library === CampusPortal.benbuLibrary) {
+                    this.getUIContext().getRouter().pushUrl({ url: 'pages/CampusLibraryPage',
+                      params: { campus: library === CampusPortal.weihaiLibrary ? EasCampus.WEIHAI : EasCampus.BENBU } });
+                    return;
+                  }
+                  this.getUIContext().getRouter().pushUrl({ url: 'pages/ShenzhenLibraryPage' });
+                } });
+            }
+            .width('100%')
+            .padding({ top: HitaDesign.space2xs, bottom: HitaDesign.space2xs })
+            .backgroundColor(COLOR_CARD)
+            .borderRadius(HitaDesign.cardRadius);
+          }
 
           this.moreSectionTitle('设置');
           Column() {
