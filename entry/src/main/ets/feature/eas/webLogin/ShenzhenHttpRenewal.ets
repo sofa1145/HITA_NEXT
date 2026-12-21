@@ -9,7 +9,7 @@ import { verifyShenzhenWebSession } from './ShenzhenWebSession';
 const HTTP_RENEWAL_TIMEOUT_MS: number = 7000;
 const MAX_HOPS: number = 7;
 
-class RenewalCookie {
+export class RenewalCookie {
   readonly name: string;
   readonly value: string;
   readonly path: string;
@@ -21,7 +21,7 @@ class RenewalCookie {
   }
 }
 
-function rememberCookies(jar: Map<string, RenewalCookie[]>, source: url.URL, header: string): void {
+export function rememberCookies(jar: Map<string, RenewalCookie[]>, source: url.URL, header: string): void {
   const cookies: RenewalCookie[] = jar.get(source.origin) ?? [];
   for (const line of header.split('\n')) {
     const parts: string[] = line.trim().split(';');
@@ -44,7 +44,7 @@ function rememberCookies(jar: Map<string, RenewalCookie[]>, source: url.URL, hea
   jar.set(source.origin, cookies);
 }
 
-async function cookiesFor(target: url.URL, jar: Map<string, RenewalCookie[]>): Promise<Map<string, string>> {
+export async function cookiesFor(target: url.URL, jar: Map<string, RenewalCookie[]>): Promise<Map<string, string>> {
   const cookies: Map<string, string> = parseCookiesHeader(await EasWebLoginController.tryFetchCookie(target.toString()));
   const issued: RenewalCookie[] = jar.get(target.origin) ?? [];
   for (const cookie of issued) {
