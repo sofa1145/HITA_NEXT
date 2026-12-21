@@ -123,6 +123,17 @@ export class ShenzhenLedger {
       updatedAt: previous?.updatedAt ?? 0, next: 1, until: now, since: since, received: 0, total: 0 };
   }
 
+  private mergeBatch(batch: CardTransaction[]): void {
+    for (const row of batch) {
+      const key = keyOf(row);
+      const count = this.counts.get(key) ?? 0;
+      this.counts.set(key, count + 1);
+      row.id = key + ':' + count;
+      this.entries.set(row.id, row);
+    }
+    this.sortRows();
+  }
+
   accept(page: HistoryPage, now: number, restart: boolean = false): CardTransaction[] {
     const state = this.state;
     if (!state || !state.until) throw new Error('请重新开始同步');
@@ -136,14 +147,7 @@ export class ShenzhenLedger {
     if (restart) this.counts.clear();
     // Count occurrences within one snapshot: two identical payments are distinct,
     // but re-fetching the same day must not count either of them twice.
-    for (const row of batch) {
-      const key = keyOf(row);
-      const count = this.counts.get(key) ?? 0;
-      this.counts.set(key, count + 1);
-      row.id = key + ':' + count;
-      this.entries.set(row.id, row);
-    }
-    this.sortRows();
+    this.mergeBatch(batch);
     state.received = received;
     state.total = page.total;
     state.next = next + 1;
@@ -163,6 +167,17 @@ export class ShenzhenLedger {
         state.total = 0;
       }
     }
+    return batch;
+  }
+
+  // The main campus exposes a rolling month. Keep older local history and
+  // count repeated identical purchases separately, as for Shenzhen pages.
+  mergeMonth(card: CardBalance, rows: BillRow[], now: number): CardTransaction[] {
+    const batch = rows.map((row: BillRow) => transaction(row));
+    this.counts.clear();
+    this.mergeBatch(batch);
+    this.state = { card: card, balanceAt: now, updatedAt: now, complete: true, until: 0, since: 0,
+      received: this.ordered.length, total: this.ordered.length, next: 1 };
     return batch;
   }
 

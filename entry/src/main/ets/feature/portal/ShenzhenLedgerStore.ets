@@ -47,6 +47,29 @@ export class ShenzhenLedgerStore {
     this.db = db;
   }
 
+  async saveMonth(state: LedgerCheckpoint, rows: CardTransaction[]): Promise<void> {
+    if (!this.db) throw new Error('账本未打开');
+    const tx = await this.db.createTransaction();
+    try {
+      const sql = 'INSERT OR REPLACE INTO ledger (student, revision, item, payload) VALUES ';
+      await tx.execute(sql + '(?, ?, ?, ?)', [this.student, this.revision, 'state', JSON.stringify(state)]);
+      for (let start = 0; start < rows.length; start += 50) {
+        const args: relationalStore.ValueType[] = [];
+        const values: string[] = [];
+        for (const row of rows.slice(start, start + 50)) {
+          values.push('(?, ?, ?, ?)');
+          args.push(this.student, this.revision, row.id, JSON.stringify(row));
+        }
+        await tx.execute(sql + values.join(','), args);
+      }
+      await tx.execute('DELETE FROM ledger WHERE student = ? AND revision < ?', [this.student, this.revision]);
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback();
+      throw error as Error;
+    }
+  }
+
   async save(state: LedgerCheckpoint, rows: CardTransaction[]): Promise<void> {
     if (!this.db) throw new Error('账本未打开');
     const args: relationalStore.ValueType[] = [this.student, this.revision, 'state', JSON.stringify(state)];
