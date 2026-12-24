@@ -1,6 +1,7 @@
 import { DEBUG } from 'BuildProfile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
+import { loginAssetResponse } from '../feature/eas/webLogin/LoginAssets';
 import { EasWebLoginController } from '../feature/eas/webLogin/EasWebLoginController';
 import { EasUserAgent } from '../feature/eas/webLogin/EasWebLoginConfig';
 import { isPortalHomePage } from '../feature/eas/webLogin/EasWebLoginProbe';
@@ -9,8 +10,9 @@ import { EasCampus } from '../feature/eas/EasSession';
 import { BENBU_PORTAL_HOME, BENBU_CARD_SCRIPT, BENBU_CARD_URL,
   isBenbuHome, isBenbuCardPage, normalizeBalanceReply, parseBenbuCard } from '../feature/portal/BenbuCard';
 import { CampusPortal } from '../feature/portal/CampusPortal';
+import { PortalBrowser } from '../feature/portal/PortalBrowser';
 import { webview, WebNetErrorList } from '@kit.ArkWeb';
-import { HeaderBackButton } from '../common/components/HeaderBackButton';
+import { HeaderBackButton, HeaderHomeButton, homeButtonTransition } from '../common/components/HeaderBackButton';
 import { HeaderActionButton } from '../common/components/HeaderActionButton';
 import { HeaderFadeMask } from '../common/components/HeaderFadeMask';
 import { HitaButton, HitaButtonVariant } from '../common/components/HitaButton';
@@ -26,7 +28,10 @@ import { canReachCardPortal, cardVPNTarget, currentCardAccount, ShenzhenCardWebV
   watchCardNetwork } from '../feature/portal/ShenzhenCardLogin';
 import { CARD_ACCOUNT_MISMATCH, CARD_LOGIN, CARD_LOGIN_REQUIRED, CARD_NETWORK_ERROR, CARD_REFRESH_FAILED, CARD_VPN_LOGIN,
   CARD_VPN_NETWORK_ERROR, CARD_VPN_PORTAL, CARD_VPN_REQUIRED, CampusCardClient,
-  CardBalance, ShenzhenBills, ShenzhenSpending, portalCallback, shanghaiTime, todayBillsPending } from '../feature/portal/CampusCard';
+  CardBalance, ShenzhenBills, ShenzhenSpending, portalCallback, shanghaiTime,
+  todayBillsPending } from '../feature/portal/CampusCard';
+import { CARD_HALL_BRIDGE, CARD_HALL_ORIGIN, CARD_HALL_SCRIPT, CARD_HALL_URL,
+  ShenzhenCardHallSession } from '../feature/portal/ShenzhenCardHall';
 import { CardTransaction, HistoryRange, HistoryView, LedgerCheckpoint, ShenzhenLedger } from '../feature/portal/ShenzhenLedger';
 import { ShenzhenLedgerStore } from '../feature/portal/ShenzhenLedgerStore';
 import { ShenzhenCardHistory } from '../feature/portal/ShenzhenCardHistory';
@@ -40,6 +45,7 @@ struct CampusCardPage {
   @StorageProp('hita_nav_bar_vp') bottomInset: number = NAV_BAR_INSET_FALLBACK;
   @StorageProp(EAS_SESSION_REVISION_KEY) @Watch('reset') revision: number = 0;
   private pageScroller: Scroller = new Scroller();
+  private browser: PortalBrowser = new PortalBrowser(PortalBrowser.CARD);
   @State fadeOpacity: number = 0;
   @State phase: string = 'loading';
   @State card: CardBalance | undefined = undefined;
@@ -61,6 +67,8 @@ struct CampusCardPage {
   @State shenzhenSpending: ShenzhenSpending | undefined = undefined;
   @State deadline: number = -1;
   @State portalVisible: boolean = false;
+  @State hallMounted: boolean = false;
+  @State hallVisible: boolean = false;
   @State loginAttempt: number = 0;
   @State loginPending: boolean = false;
   private loginTimer: number = -1;
@@ -81,6 +89,7 @@ struct CampusCardPage {
   private trendTime: number = 0;
   private trendRevision: number = 0;
   private readTimer: number = -1;
+  private benbuAuthPage: boolean = false;
   private pageRevision: number = 0;
   @State spending: BenbuSpending | undefined = undefined;
   @State spendingMessage: string = '';
@@ -89,6 +98,9 @@ struct CampusCardPage {
   private spendingTimer: number = -1;
   private spendingDeadline: number = -1;
   private controller = new webview.WebviewController();
+  private hallController = new webview.WebviewController();
+  private hallSession = new ShenzhenCardHallSession(this.hallController);
+  private hallOpening: boolean = false;
   private client = new CampusCardClient();
   private studentId: string = '';
   private sessionGeneration: number = 0;
@@ -103,6 +115,7 @@ struct CampusCardPage {
     if (!this.pageHidden) return;
     this.pageHidden = false;
     if (this.campus !== EasCampus.SHENZHEN) return;
+    if (this.browser.takeHomeRequest(this.getUIContext())) this.pageScroller.scrollEdge(Edge.Top);
     this.startNetworkWatch();
     void this.recheckCardRoute();
   }
@@ -114,6 +127,8 @@ struct CampusCardPage {
 
   aboutToDisappear(): void {
     this.onPageHide();
+    this.hallSession.dispose();
+    this.hallOpening = false;
     this.stopLoginWait();
     this.clearSpending();
     this.stopCardRead();
@@ -123,9 +138,18 @@ struct CampusCardPage {
   }
 
   private async reset(): Promise<void> {
+    if (this.hallMounted || this.hallOpening) {
+      this.hallSession.dispose();
+      this.hallOpening = false;
+      this.hallVisible = false;
+      this.hallMounted = false;
+      this.hallController = new webview.WebviewController();
+      this.hallSession = new ShenzhenCardHallSession(this.hallController);
+    }
     this.stopCardNetwork();
     this.stopLoginWait();
     this.clearSpending();
+    this.benbuAuthPage = false;
     this.fadeOpacity = 0;
     this.ledger = undefined;
     this.ledgerStore = undefined;
@@ -161,7 +185,7 @@ struct CampusCardPage {
     this.studentId = session.stuId.trim();
     this.sessionGeneration = session.sessionGeneration;
     const direct = this.campus === EasCampus.SHENZHEN ? canReachCardPortal() : undefined;
-    if (this.campus === EasCampus.SHENZHEN && this.studentId && this.sessionGeneration > 0) {
+    if (this.studentId && this.sessionGeneration > 0) {
       const ledger = new ShenzhenLedger();
       const store = new ShenzhenLedgerStore(this.studentId, this.sessionGeneration, session.campus);
       try {
@@ -559,15 +583,35 @@ struct CampusCardPage {
   private async pollSpending(revision: number): Promise<void> {
     if (revision !== this.spendingRevision) return;
     try {
-      const raw = normalizeBalanceReply(await this.controller.runJavaScript(spendingScript(revision)));
+      const raw = normalizeBalanceReply(await this.controller.runJavaScript(spendingScript(revision, !!this.ledger)));
       if (revision !== this.spendingRevision) return;
       if (!raw) {
         this.spendingTimer = setTimeout(() => { void this.pollSpending(revision); }, 350);
         return;
       }
       this.spending = parseSpending(raw);
-      if (this.spending) this.trendDays = this.spending.daily;
-      else this.spendingMessage = spendingError(raw);
+      if (this.spending) {
+        this.trendDays = this.spending.daily;
+        const ledger = this.ledger;
+        if (ledger && this.card && this.spending.rows) {
+          this.stopSpending();
+          const token = this.spendingRevision;
+          try {
+            const batch = ledger.mergeMonth(this.card, this.spending.rows, Date.now());
+            this.showLedger();
+            if (this.ledgerStore && ledger.state) await this.ledgerStore.saveMonth(ledger.state, batch);
+          } catch (_) {
+            if (token === this.spendingRevision && ledger === this.ledger) {
+              this.memoryOnly = true;
+              this.historyError = '明细同步失败，请刷新重试';
+            }
+          }
+          return;
+        }
+      } else {
+        this.spendingMessage = spendingError(raw);
+        if (this.campus === EasCampus.BENBU && this.ledger?.state) this.showLedger();
+      }
     } catch (_) {
       if (revision !== this.spendingRevision) return;
       this.spendingMessage = '门户页面未就绪，请刷新校园卡';
@@ -617,12 +661,49 @@ struct CampusCardPage {
     this.failLogin(attempt, '门户页面加载失败，请检查网络后重试');
   }
 
-  private openShenzhenCardHall(): void {
-    if (this.campus !== EasCampus.SHENZHEN) return;
-    this.getUIContext().getRouter().pushUrl({
-      url: 'pages/WebBrowserPage',
-      params: { title: '一卡通服务大厅', url: 'https://yktdt.utsz.edu.cn/plat/shouyeUser' }
-    });
+  private async openShenzhenCardHall(): Promise<void> {
+    if (this.campus !== EasCampus.SHENZHEN || this.hallOpening) return;
+    if (!this.hallMounted) {
+      this.hallOpening = true;
+      const session = this.hallSession;
+      await session.prepare(this.studentId, this.sessionGeneration);
+      if (!this.hallOpening || session !== this.hallSession) return;
+      this.hallOpening = false;
+      if (this.pageHidden) return;
+      this.hallMounted = true;
+    }
+    this.hallVisible = true;
+  }
+
+  private closeShenzhenCardHall(): void {
+    if (!this.hallVisible) return;
+    this.hallVisible = false;
+  }
+
+  private backShenzhenCardHall(): void {
+    if (!this.hallVisible) return;
+    try {
+      if (this.hallController.accessBackward()) {
+        this.hallController.backward();
+        return;
+      }
+    } catch (_) {}
+    this.closeShenzhenCardHall();
+  }
+
+  onBackPress(): boolean {
+    if (!this.hallVisible) return false;
+    this.backShenzhenCardHall();
+    return true;
+  }
+
+  private leavePortalLogin(): void {
+    if (this.campus !== EasCampus.SHENZHEN || this.phase !== 'login') return;
+    this.generation++;
+    this.stopLoginWait();
+    this.loginAttempt = 0;
+    this.phase = 'ready';
+    this.fadeOpacity = 0;
   }
 
   private handleNavigation(attempt: number, target: string): boolean {
@@ -825,14 +906,48 @@ struct CampusCardPage {
         this.cardContent()
         HeaderFadeMask({ maskOpacity: this.fadeOpacity, headerHeight: HitaDesign.headerHeight })
       }
+      if (this.campus === EasCampus.SHENZHEN && this.hallMounted) {
+        Web({ src: CARD_HALL_URL, controller: this.hallController })
+          .width('100%')
+          .height('100%')
+          .padding({ top: HitaDesign.headerHeight })
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .onlineImageAccess(true)
+          .mixedMode(MixedMode.None)
+          .javaScriptProxy({
+            object: this.hallSession, name: CARD_HALL_BRIDGE, methodList: ['take', 'record'],
+            controller: this.hallController
+          })
+          .javaScriptOnDocumentStart([{ script: CARD_HALL_SCRIPT, scriptRules: [CARD_HALL_ORIGIN] }])
+          // Keep ArkWeb mounted after leaving the hall so its in-memory session,
+          // page state and sessionStorage survive the return to the card page.
+          .visibility(this.hallVisible ? Visibility.Visible : Visibility.Hidden)
+      }
       ImmersiveHeader({ barHeight: HitaDesign.headerHeight }) {
         Row({ space: HitaDesign.spaceSm }) {
-          HeaderBackButton({ onBack: () => this.getUIContext().getRouter().back() })
-          Text(this.phase === 'login' && !(this.loginPending && this.card) ?
+          HeaderBackButton({ onBack: () => {
+            if (this.hallVisible) this.backShenzhenCardHall();
+            else this.getUIContext().getRouter().back();
+          } })
+          if (this.hallVisible) {
+            HeaderHomeButton({ label: '回到校园卡主页', onHome: () => this.closeShenzhenCardHall() })
+              .transition(homeButtonTransition().animation({ duration: 180, curve: Curve.FastOutSlowIn }))
+          } else if (this.campus === EasCampus.SHENZHEN && this.phase === 'login' && this.portalAction) {
+            HeaderHomeButton({ label: '回到校园卡主页', onHome: () => this.leavePortalLogin() })
+              .transition(homeButtonTransition().animation({ duration: 180, curve: Curve.FastOutSlowIn }))
+          }
+          Text(this.hallVisible ? '一卡通服务大厅' : this.phase === 'login' && !(this.loginPending && this.card) ?
             (this.campus === EasCampus.BENBU ? '本部校园门户' : '深圳综合信息门户') : '校园卡')
             .fontSize(HitaDesign.section).fontWeight(FontWeight.Bold)
             .fontColor(HitaColors.onSurface).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.campus === EasCampus.SHENZHEN && this.phase === 'login') {
+          if (this.hallVisible) {
+            HeaderActionButton({ label: '刷新', onTap: () => {
+              try {
+                this.hallController.refresh();
+              } catch (_) {}
+            } })
+          } else if (this.campus === EasCampus.SHENZHEN && this.phase === 'login') {
             HeaderActionButton({ label: '刷新', onTap: () => this.openPortalLogin() })
           } else if (this.campus === EasCampus.BENBU && this.phase === 'login' && !this.portalVisible) {
             HeaderActionButton({ label: '刷新', onTap: () => {
@@ -892,6 +1007,16 @@ struct CampusCardPage {
           .width('100%').layoutWeight(1).javaScriptAccess(true).domStorageAccess(true)
           .multiWindowAccess(this.campus === EasCampus.BENBU)
           .allowWindowOpenMethod(this.campus === EasCampus.BENBU)
+          .onInterceptRequest((event) => {
+            if (this.campus !== EasCampus.BENBU || !this.benbuAuthPage || this.phase !== 'login' || !event ||
+              event.request.isMainFrame() || event.request.getRequestMethod() !== 'GET') return null;
+            const revision = this.pageRevision;
+            return loginAssetResponse(event.request.getRequestUrl(), () => {
+              if (revision !== this.pageRevision || this.phase !== 'login' || !this.benbuAuthPage) return;
+              this.errorText = '校方认证脚本加载失败，请重试或切换网络';
+              this.phase = 'failed';
+            });
+          })
           .onHttpErrorReceive((event) => {
             if (DEBUG && this.campus === EasCampus.BENBU && event) {
               this.reportPage('http-' + event.response.getResponseCode(), event.request.getRequestUrl());
@@ -920,6 +1045,7 @@ struct CampusCardPage {
             if (this.phase !== 'login') return;
             this.stopCardRead();
             this.portalVisible = false;
+            this.benbuAuthPage = !!event && /^https:\/\/ids\.hit\.edu\.cn\/authserver\//.test(event.url);
             if (event) {
               this.reportPage('begin', event.url);
               if (/^https:\/\/ids\.hit\.edu\.cn\//.test(event.url)) this.openedDetail = false;
@@ -1065,10 +1191,15 @@ struct CampusCardPage {
             }
             if (this.campus === EasCampus.SHENZHEN) {
               HitaButton({ label: '一卡通服务大厅', variant: HitaButtonVariant.SECONDARY,
-                onTap: () => this.openShenzhenCardHall() })
+                onTap: () => { void this.openShenzhenCardHall(); } })
                 .width('92%').constraintSize({ maxWidth: HitaDesign.contentMaxWidth })
             }
-            if (this.history && this.campus === EasCampus.SHENZHEN) {
+            if (this.history) {
+              if (this.campus === EasCampus.BENBU) {
+                Text('本部每次同步近一个月的消费，按年和全部仅汇总本地已同步记录。')
+                  .width('92%').constraintSize({ maxWidth: HitaDesign.contentMaxWidth })
+                  .fontSize(HitaDesign.caption).fontColor(HitaColors.onSurfaceVariant)
+              }
               ShenzhenCardHistory({ view: this.history, onChange: (range: HistoryRange, year: number,
                 month: number, page: number) => this.changeHistory(range, year, month, page) })
             }
