@@ -1,8 +1,8 @@
 # API 23 兼容说明
 
 当前 `main` 与 `api23` 版本最低支持 HarmonyOS 6.1.0（API 23）。`default`、`store` 两个产品的
-`compatibleSdkVersion` 均为 `6.1.0(23)`；`compileSdkVersion`、`targetSdkVersion`
-继续使用 `26.0.0`。API 22 及以下不在支持范围内。
+`compatibleSdkVersion` 均为 `6.1.0(23)`；`main` 的 `compileSdkVersion` 为 `26.0.1`，
+`targetSdkVersion` 继续使用 `26.0.0`。API 22 及以下不在支持范围内。
 
 ## 底栏与界面
 

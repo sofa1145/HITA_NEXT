@@ -47,7 +47,7 @@ test('both products accept API 23 and retain the existing API 26 target and comp
   for (const product of profile.app.products) {
     assert.equal(product.compatibleSdkVersion, '6.1.0(23)');
     assert.equal(product.targetSdkVersion, '26.0.0');
-    assert.equal(product.compileSdkVersion, '26.0.0');
+    assert.equal(product.compileSdkVersion, '26.0.1');
   }
 });
 
